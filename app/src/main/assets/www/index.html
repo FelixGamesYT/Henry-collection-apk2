@@ -144,6 +144,19 @@
             </div>
           </div>
         </div>
+
+        <!-- Controle discreto visível apenas em Tela Cheia -->
+        <div id="fullscreen-hud" class="fullscreen-hud hidden">
+          <button type="button" class="fullscreen-fab" id="btn-fullscreen-hud-toggle" aria-label="Menu rápido da tela cheia" title="Controles">
+            ⚙
+          </button>
+          <div id="fullscreen-hud-menu" class="fullscreen-hud-menu hidden">
+            <button type="button" class="btn btn-primary btn-compact" id="btn-hud-exit-fullscreen">Sair Tela Cheia</button>
+            <button type="button" class="btn btn-secondary btn-compact" id="btn-hud-cycle-ratio">Proporção: Ajustar</button>
+            <button type="button" class="btn btn-secondary btn-compact" id="btn-hud-restart">↻ Reiniciar</button>
+            <button type="button" class="btn btn-outline btn-compact" id="btn-hud-back">← Catálogo</button>
+          </div>
+        </div>
       </div>
 
       <footer class="player-footer">

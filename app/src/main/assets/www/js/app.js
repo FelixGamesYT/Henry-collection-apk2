@@ -929,6 +929,7 @@
       this.replaceImageGameId = null;
       this.logFilter = "ALL";
       this.orientationHintDismissed = false;
+      this.isFullscreenActive = false;
 
       this.dom = {};
     }
@@ -954,6 +955,7 @@
 
     cacheDom() {
       const ids = [
+        "app-shell",
         "badge-ruffle-status",
         "badge-games-count",
         "tab-catalog",
@@ -990,6 +992,13 @@
         "player-error-title",
         "player-error-desc",
         "player-error-actions",
+        "fullscreen-hud",
+        "btn-fullscreen-hud-toggle",
+        "fullscreen-hud-menu",
+        "btn-hud-exit-fullscreen",
+        "btn-hud-cycle-ratio",
+        "btn-hud-restart",
+        "btn-hud-back",
         "input-import-zip",
         "input-import-files",
         "input-import-folder",
@@ -1118,6 +1127,32 @@
         this.changeAspectRatio(ev.target.value);
       });
 
+      // Menu flutuante discreto em Tela Cheia
+      this.dom["btn-fullscreen-hud-toggle"].addEventListener("click", () => {
+        const menu = this.dom["fullscreen-hud-menu"];
+        const willOpen = menu.classList.contains("hidden");
+        menu.classList.toggle("hidden", !willOpen);
+        this.dom["fullscreen-hud"].classList.toggle("is-open", willOpen);
+      });
+      this.dom["btn-hud-exit-fullscreen"].addEventListener("click", () => {
+        this.closeFullscreenHudMenu();
+        this.exitFullscreen();
+      });
+      this.dom["btn-hud-cycle-ratio"].addEventListener("click", () => {
+        const order = ["fit", "stretch", "4:3", "16:9"];
+        const next = order[(order.indexOf(this.prefs.aspectRatio) + 1) % order.length];
+        this.dom["select-aspect-ratio"].value = next;
+        this.changeAspectRatio(next);
+      });
+      this.dom["btn-hud-restart"].addEventListener("click", () => {
+        this.closeFullscreenHudMenu();
+        this.restartCurrentGame();
+      });
+      this.dom["btn-hud-back"].addEventListener("click", () => {
+        this.closeFullscreenHudMenu();
+        this.closePlayer();
+      });
+
       this.dom["btn-dismiss-orientation-hint"].addEventListener("click", () => {
         this.orientationHintDismissed = true;
         this.dom["portrait-orientation-hint"].classList.add("hidden");
@@ -1233,9 +1268,17 @@
     }
 
     switchView(viewName) {
-      if (viewName !== "player" && this.activeGame) {
-        this.teardownPlayerInstance();
+      if (viewName !== "player") {
+        if (this.isFullscreenActive) {
+          this.exitFullscreen();
+        }
+        if (this.activeGame) {
+          this.teardownPlayerInstance();
+        }
       }
+
+      this.dom["app-shell"]?.classList.toggle("is-player-active", viewName === "player");
+
       ["catalog", "player", "files", "logs"].forEach((name) => {
         const el = this.dom[`view-${name}`];
         if (!el) return;
@@ -1570,9 +1613,7 @@
 
     closePlayer() {
       const closedId = this.activeGame?.id || "-";
-      if (document.fullscreenElement) {
-        document.exitFullscreen?.().catch(() => {});
-      }
+      this.exitFullscreen();
       this.teardownPlayerInstance();
       this.activeGame = null;
       this.switchView("catalog");
@@ -1586,6 +1627,11 @@
       else if (mode === "16:9") stage.classList.add("ratio-16-9");
       else if (mode === "stretch") stage.classList.add("ratio-stretch");
       else stage.classList.add("ratio-fit");
+
+      const hudLabels = { fit: "Ajustar", stretch: "Esticado", "4:3": "4:3", "16:9": "16:9" };
+      if (this.dom["btn-hud-cycle-ratio"]) {
+        this.dom["btn-hud-cycle-ratio"].textContent = `Proporção: ${hudLabels[mode] || mode}`;
+      }
     }
 
     changeAspectRatio(mode) {
@@ -1607,25 +1653,46 @@
       this.logger.log("PLAYER", "INFO", `Proporção alterada para '${mode}'`, this.activeGame?.id || "-");
     }
 
+    closeFullscreenHudMenu() {
+      this.dom["fullscreen-hud-menu"]?.classList.add("hidden");
+      this.dom["fullscreen-hud"]?.classList.remove("is-open");
+    }
+
+    applyFullscreenUiState(active) {
+      this.isFullscreenActive = Boolean(active);
+      this.dom["app-shell"]?.classList.toggle("is-fullscreen", this.isFullscreenActive);
+      this.dom["fullscreen-hud"]?.classList.toggle("hidden", !this.isFullscreenActive);
+      if (!this.isFullscreenActive) {
+        this.closeFullscreenHudMenu();
+      }
+      if (this.dom["btn-player-fullscreen"]) {
+        this.dom["btn-player-fullscreen"].textContent = this.isFullscreenActive
+          ? "⛶ Sair Tela Cheia"
+          : "⛶ Tela Cheia";
+      }
+    }
+
     async toggleFullscreen() {
-      const target = this.dom["view-player"];
+      if (this.isFullscreenActive || document.fullscreenElement) {
+        await this.exitFullscreen();
+      } else {
+        await this.enterFullscreen();
+      }
+    }
+
+    async enterFullscreen() {
+      const target = this.dom["view-player"] || document.documentElement;
       const gameId = this.activeGame?.id || "-";
 
-      if (document.fullscreenElement) {
-        try {
-          await document.exitFullscreen();
-          this.logger.log("PLAYER", "INFO", "Saiu da tela cheia", gameId);
-        } catch (err) {
-          this.logger.log("PLAYER", "WARN", "Falha ao sair da tela cheia", gameId, err.message);
-          this.showToast("Não foi possível sair da tela cheia automaticamente.", true);
-        }
-        return;
+      // Ativa o palco imersivo sem barras no app mesmo se a Fullscreen API do WebView bloquear
+      this.applyFullscreenUiState(true);
+      if (window.AndroidBridge && typeof window.AndroidBridge.setFullscreen === "function") {
+        window.AndroidBridge.setFullscreen(true);
       }
 
       const requestFn = target.requestFullscreen || target.webkitRequestFullscreen;
       if (typeof requestFn !== "function") {
-        this.logger.log("PLAYER", "WARN", "Fullscreen API não suportada neste navegador", gameId);
-        this.showToast("Tela cheia não é suportada por este navegador.", true);
+        this.logger.log("PLAYER", "INFO", "Tela cheia imersiva do app ativada (Fullscreen API ausente no navegador)", gameId);
         return;
       }
 
@@ -1634,21 +1701,45 @@
         if (maybePromise && typeof maybePromise.then === "function") {
           await maybePromise;
         }
-        if (window.AndroidBridge && typeof window.AndroidBridge.setFullscreen === "function") {
-          window.AndroidBridge.setFullscreen(true);
-        }
-        this.logger.log("PLAYER", "INFO", "Tela cheia ativada", gameId);
+        this.logger.log("PLAYER", "INFO", "Tela cheia ativada via Fullscreen API", gameId);
       } catch (err) {
-        this.logger.log("PLAYER", "WARN", "Navegador rejeitou solicitação de tela cheia", gameId, err.message);
-        this.showToast("O navegador bloqueou a entrada em tela cheia neste contexto.", true);
+        this.logger.log(
+          "PLAYER",
+          "WARN",
+          "Fullscreen API rejeitada pelo navegador; mantendo modo imersivo sem barras do player",
+          gameId,
+          err.message
+        );
+      }
+    }
+
+    async exitFullscreen() {
+      const gameId = this.activeGame?.id || "-";
+      this.applyFullscreenUiState(false);
+
+      if (window.AndroidBridge && typeof window.AndroidBridge.setFullscreen === "function") {
+        window.AndroidBridge.setFullscreen(false);
+      }
+
+      if (document.fullscreenElement) {
+        try {
+          await document.exitFullscreen();
+          this.logger.log("PLAYER", "INFO", "Saiu da tela cheia", gameId);
+        } catch (err) {
+          this.logger.log("PLAYER", "WARN", "Falha ao sair da Fullscreen API", gameId, err.message);
+        }
       }
     }
 
     onFullscreenChanged() {
-      const active = Boolean(document.fullscreenElement);
-      this.dom["btn-player-fullscreen"].textContent = active ? "⛶ Sair Tela Cheia" : "⛶ Tela Cheia";
-      if (!active && window.AndroidBridge && typeof window.AndroidBridge.setFullscreen === "function") {
-        window.AndroidBridge.setFullscreen(false);
+      if (!document.fullscreenElement && this.isFullscreenActive) {
+        // Caso o usuário pressione ESC ou saia pelo gesto do navegador
+        const inAndroidBridge = Boolean(window.AndroidBridge && typeof window.AndroidBridge.setFullscreen === "function");
+        if (!inAndroidBridge) {
+          this.applyFullscreenUiState(false);
+        }
+      } else if (document.fullscreenElement) {
+        this.applyFullscreenUiState(true);
       }
     }
 

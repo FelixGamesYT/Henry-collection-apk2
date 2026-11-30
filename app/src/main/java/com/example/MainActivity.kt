@@ -160,6 +160,7 @@ fun HenryLauncherScreen(
 ) {
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var isCustomViewFullscreen by remember { mutableStateOf(false) }
+  var isAppFullscreen by remember { mutableStateOf(false) }
   var customView by remember { mutableStateOf<View?>(null) }
   var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
   var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
@@ -192,7 +193,15 @@ fun HenryLauncherScreen(
       customView = null
       customViewCallback = null
       isCustomViewFullscreen = false
+      isAppFullscreen = false
       onToggleFullscreen(false)
+    } else if (isAppFullscreen) {
+      isAppFullscreen = false
+      onToggleFullscreen(false)
+      wv?.evaluateJavascript(
+          "if (window.__HSLC_APP__) { window.__HSLC_APP__.exitFullscreen(); }",
+          null,
+      )
     } else if (wv != null && wv.canGoBack()) {
       wv.goBack()
     } else {
@@ -208,7 +217,7 @@ fun HenryLauncherScreen(
           Modifier.fillMaxSize()
               .background(Color(0xFF0B0F19))
               .then(
-                  if (isCustomViewFullscreen) Modifier
+                  if (isCustomViewFullscreen || isAppFullscreen) Modifier
                   else Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
               ),
   ) {
@@ -246,7 +255,10 @@ fun HenryLauncherScreen(
                     pendingDir = pendingDir,
                     onPickFolder = onRequestPickFolder,
                     onFullscreenChanged = { enabled ->
-                      isCustomViewFullscreen = enabled
+                      post {
+                        isAppFullscreen = enabled
+                        if (!enabled) isCustomViewFullscreen = false
+                      }
                       onToggleFullscreen(enabled)
                     },
                     onSaveDocument = onRequestSaveDocument,
