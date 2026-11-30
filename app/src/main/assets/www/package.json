@@ -1,0 +1,11 @@
+{
+  "name": "henry-stickmin-legacy-collection-mobile-web",
+  "version": "1.0.0",
+  "description": "Henry Stickmin Legacy Collection — Mobile Web Edition com Ruffle Web local, IndexedDB e preparação Capacitor.",
+  "private": true,
+  "scripts": {
+    "serve": "python3 -m http.server 8080",
+    "cap:sync": "npx cap sync android",
+    "cap:open": "npx cap open android"
+  }
+}

@@ -1430,6 +1430,11 @@
 
         const media = document.createElement("div");
         media.className = "card-media";
+        media.style.cursor = "pointer";
+        media.title = "Toque para jogar em Tela Cheia";
+        media.onclick = () => {
+          playBtn.click();
+        };
 
         const img = document.createElement("img");
         img.src = state.imageSrc;
@@ -1520,6 +1525,10 @@
       this.switchView("player");
       this.updateOrientationHint();
       this.logger.log("PLAYER", "INFO", "Abertura do jogo solicitada", game.id, game.swfPath);
+      
+      // Regra: independente do jogo, ao clicar em play ou foto, inicia em Fullscreen
+      await this.enterFullscreen();
+
       await this.loadGameIntoRuffle(game);
     }
 
