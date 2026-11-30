@@ -968,6 +968,7 @@
         "view-files",
         "view-logs",
         "games-grid",
+        "btn-hero-import-folder",
         "btn-hero-import-zip",
         "btn-hero-export-logs",
         "btn-hero-download-project",
@@ -1017,6 +1018,7 @@
         "modal-expected-path",
         "btn-close-modal",
         "input-modal-swf",
+        "btn-modal-pick-folder",
         "btn-modal-go-files",
         "input-replace-card-image",
         "toast-container",
@@ -1034,11 +1036,25 @@
       this.logger.onChange(() => this.renderLogs());
       this.logger.log("LAUNCHER", "INFO", "Launcher inicializado", "-", { version: APP_VERSION });
 
-      // Detecta suporte a seleção de pastas (webkitdirectory)
+      // Detecta suporte a seleção de pastas (Android SAF, File System Access API ou webkitdirectory)
       const folderInput = this.dom["input-import-folder"];
-      if (folderInput && !("webkitdirectory" in folderInput)) {
+      const hasNativeFolder = Boolean(
+        window.AndroidBridge &&
+          typeof window.AndroidBridge.isNativeFolderPickerSupported === "function" &&
+          window.AndroidBridge.isNativeFolderPickerSupported()
+      );
+      const hasShowDirectoryPicker = typeof window.showDirectoryPicker === "function";
+      const hasWebkitDirectory = Boolean(folderInput && "webkitdirectory" in folderInput);
+
+      if (hasNativeFolder) {
+        this.dom["folder-support-note"].textContent =
+          "Abre o seletor nativo do Android (SAF) para escolher sua pasta de jogos arquivados legalmente.";
+      } else if (hasShowDirectoryPicker) {
+        this.dom["folder-support-note"].textContent =
+          "Escolha diretamente a pasta local onde seus arquivos .swf arquivados legalmente estão salvos.";
+      } else if (!hasWebkitDirectory) {
         this.dom["tile-import-folder"].classList.add("is-disabled");
-        folderInput.disabled = true;
+        if (folderInput) folderInput.disabled = true;
         this.dom["folder-support-note"].textContent =
           "Seleção de pastas não suportada neste navegador. Use Importar ZIP ou Selecionar Arquivos.";
       }
@@ -1075,6 +1091,11 @@
         btn.addEventListener("click", () => {
           this.switchView(btn.dataset.view);
         });
+      });
+
+      this.dom["btn-hero-import-folder"].addEventListener("click", () => {
+        this.switchView("files");
+        this.pickLegalArchiveFolder();
       });
 
       this.dom["btn-hero-import-zip"].addEventListener("click", () => {
@@ -1134,10 +1155,14 @@
         if (files.length) await this.handleMultipleFilesImport(files, "arquivos");
       });
 
+      this.dom["tile-import-folder"].addEventListener("click", () => {
+        this.pickLegalArchiveFolder();
+      });
+
       this.dom["input-import-folder"].addEventListener("change", async (ev) => {
         const files = Array.from(ev.target.files || []);
         ev.target.value = "";
-        if (files.length) await this.handleMultipleFilesImport(files, "pasta");
+        if (files.length) await this.handleMultipleFilesImport(files, "pasta-legal");
       });
 
       this.dom["btn-refresh-storage"].addEventListener("click", () => this.refreshStoredFilesPanel());
@@ -1177,6 +1202,11 @@
       this.dom["btn-close-modal"].addEventListener("click", () => this.closeQuickImportModal());
       this.dom["quick-import-modal"].addEventListener("click", (ev) => {
         if (ev.target === this.dom["quick-import-modal"]) this.closeQuickImportModal();
+      });
+      this.dom["btn-modal-pick-folder"].addEventListener("click", () => {
+        this.closeQuickImportModal();
+        this.switchView("files");
+        this.pickLegalArchiveFolder();
       });
       this.dom["btn-modal-go-files"].addEventListener("click", () => {
         this.closeQuickImportModal();
@@ -1832,6 +1862,117 @@
       }
     }
 
+    async pickLegalArchiveFolder() {
+      this.logger.log("IMPORT", "INFO", "Seleção de pasta de arquivo legal iniciada", "-");
+
+      // 1. Android APK (Storage Access Framework OpenDocumentTree - zero permissões amplas)
+      if (
+        window.AndroidBridge &&
+        typeof window.AndroidBridge.isNativeFolderPickerSupported === "function" &&
+        window.AndroidBridge.isNativeFolderPickerSupported() &&
+        typeof window.AndroidBridge.pickLegalArchiveFolder === "function"
+      ) {
+        this.setImportProgress(true, "Aguardando seleção de pasta no Android...", 15);
+        window.AndroidBridge.pickLegalArchiveFolder();
+        return;
+      }
+
+      // 2. Navegadores modernos com File System Access API
+      if (typeof window.showDirectoryPicker === "function") {
+        try {
+          const dirHandle = await window.showDirectoryPicker({ mode: "read" });
+          this.setImportProgress(true, `Lendo pasta: ${sanitizeDisplayName(dirHandle.name)}`, 15);
+          const collected = [];
+          await this.readDirectoryHandleRecursive(dirHandle, "", collected, 0);
+          await this.processImportedItems(collected, [], "pasta-legal");
+        } catch (err) {
+          this.setImportProgress(false);
+          if (err && err.name === "AbortError") {
+            this.logger.log("IMPORT", "INFO", "Seleção de pasta cancelada pelo usuário", "-");
+          } else {
+            this.logger.log("IMPORT", "ERROR", "Erro ao ler pasta selecionada", "-", err.message);
+            this.showToast(`Erro ao acessar pasta: ${err.message}`, true);
+          }
+        }
+        return;
+      }
+
+      // 3. Fallback via input webkitdirectory
+      const folderInput = this.dom["input-import-folder"];
+      if (folderInput && !folderInput.disabled && "webkitdirectory" in folderInput) {
+        folderInput.click();
+        return;
+      }
+
+      this.logger.log("IMPORT", "WARN", "Seleção de pastas indisponível neste navegador", "-");
+      this.showToast("Seu navegador não suporta seleção direta de pastas. Use Importar ZIP ou Selecionar Arquivos.", true);
+    }
+
+    async readDirectoryHandleRecursive(dirHandle, prefix, outItems, depth) {
+      if (depth > 6 || outItems.length >= MAX_ZIP_ENTRIES) return;
+      for await (const [entryName, handle] of dirHandle.entries()) {
+        if (outItems.length >= MAX_ZIP_ENTRIES) break;
+        if (handle.kind === "directory") {
+          await this.readDirectoryHandleRecursive(handle, `${prefix}${entryName}/`, outItems, depth + 1);
+        } else if (handle.kind === "file") {
+          const file = await handle.getFile();
+          outItems.push({
+            relPath: `${prefix}${entryName}`,
+            name: entryName,
+            blob: file,
+          });
+        }
+      }
+    }
+
+    onNativeFolderImportCancelled() {
+      this.setImportProgress(false);
+      this.logger.log("IMPORT", "INFO", "Seleção de pasta Android cancelada", "-");
+    }
+
+    async onNativeFolderImportResult(summary) {
+      this.setImportProgress(false);
+      const imported = Array.isArray(summary?.imported) ? summary.imported : [];
+      const duplicates = Array.isArray(summary?.duplicates) ? summary.duplicates : [];
+      const rejected = Array.isArray(summary?.rejected) ? summary.rejected : [];
+      const manualItems = Array.isArray(summary?.manualItems) ? summary.manualItems : [];
+
+      for (const m of manualItems) {
+        this.pendingManualFiles.push({
+          id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          name: m.name,
+          ext: m.ext,
+          size: m.size || 0,
+          pendingName: m.pendingName,
+          blob: null,
+        });
+      }
+
+      this.logger.log("IMPORT", "INFO", "Pasta Android processada via SAF", "-", {
+        importados: imported.length,
+        substituidos: duplicates.length,
+        rejeitados: rejected.length,
+        manuais: manualItems.length,
+      });
+
+      this.renderImportSummary({
+        imported,
+        duplicates,
+        rejected,
+        manual: manualItems.length,
+      });
+      this.renderManualAssociationList();
+      await this.refreshAllAssets();
+
+      if (imported.length > 0) {
+        this.showToast(`${imported.length} arquivo(s) importado(s) da pasta selecionada!`);
+      } else if (manualItems.length > 0) {
+        this.showToast(`${manualItems.length} arquivo(s) aguardando associação manual.`);
+      } else {
+        this.showToast("Nenhum arquivo compatível encontrado na pasta selecionada.", true);
+      }
+    }
+
     async handleMultipleFilesImport(files, sourceKind) {
       this.logger.log("IMPORT", "INFO", `Importando ${files.length} item(ns) via ${sourceKind}`, "-");
       this.setImportProgress(true, "Analisando arquivos selecionados...", 15);
@@ -1989,14 +2130,23 @@
           if (!targetGame) return;
           const isSwf = item.ext === ".swf";
           try {
+            let blobToStore = item.blob;
+            if (!blobToStore && item.pendingName) {
+              const res = await fetch(`__pending/${encodeURIComponent(item.pendingName)}`, { cache: "no-store" });
+              if (!res.ok) throw new Error("Arquivo temporário pendente não encontrado.");
+              blobToStore = await res.blob();
+            }
             await this.db.putFile({
               path: isSwf ? targetGame.swfPath : targetGame.imagePath,
               name: item.name,
               category: isSwf ? "swf" : "image",
-              blob: item.blob,
+              blob: blobToStore,
               gameId: targetGame.id,
               source: "associacao-manual",
             });
+            if (item.pendingName && window.AndroidBridge && typeof window.AndroidBridge.deletePendingFile === "function") {
+              window.AndroidBridge.deletePendingFile(item.pendingName);
+            }
             this.pendingManualFiles = this.pendingManualFiles.filter((f) => f.id !== item.id);
             this.logger.log("IMPORT", "INFO", "Associação manual aplicada", targetGame.id, item.name);
             this.showToast(`Associado a ${targetGame.name}!`);
@@ -2012,6 +2162,9 @@
         discardBtn.className = "btn btn-danger btn-compact";
         discardBtn.textContent = "Descartar";
         discardBtn.onclick = () => {
+          if (item.pendingName && window.AndroidBridge && typeof window.AndroidBridge.deletePendingFile === "function") {
+            window.AndroidBridge.deletePendingFile(item.pendingName);
+          }
           this.pendingManualFiles = this.pendingManualFiles.filter((f) => f.id !== item.id);
           this.renderManualAssociationList();
         };
@@ -2023,7 +2176,28 @@
     }
 
     async refreshStoredFilesPanel() {
-      const files = await this.db.listFiles();
+      const idbFiles = await this.db.listFiles();
+      const mergedMap = new Map();
+      for (const rec of idbFiles) {
+        mergedMap.set(rec.path, { ...rec, storageOrigin: "idb" });
+      }
+
+      if (window.AndroidBridge && typeof window.AndroidBridge.listOverrideFilesJson === "function") {
+        try {
+          const nativeList = JSON.parse(window.AndroidBridge.listOverrideFilesJson());
+          if (Array.isArray(nativeList)) {
+            for (const item of nativeList) {
+              if (!mergedMap.has(item.path)) {
+                mergedMap.set(item.path, { ...item, storageOrigin: "native" });
+              }
+            }
+          }
+        } catch {
+          // Ignora falha ao listar overrides nativos
+        }
+      }
+
+      const files = Array.from(mergedMap.values());
       const est = await this.db.estimateStorage();
       const totalLocalBytes = files.reduce((acc, f) => acc + (f.size || 0), 0);
 
@@ -2036,7 +2210,7 @@
 
       if (files.length === 0) {
         list.innerHTML =
-          '<p style="margin:0;color:var(--text-muted);font-size:0.86rem;">Nenhum arquivo importado no IndexedDB ainda. Use os botões acima para importar seu ZIP ou SWFs.</p>';
+          '<p style="margin:0;color:var(--text-muted);font-size:0.86rem;">Nenhum arquivo importado localmente ainda. Use os botões acima para selecionar sua pasta de jogos, ZIP ou arquivos.</p>';
         return;
       }
 
@@ -2047,7 +2221,7 @@
 
         const info = document.createElement("div");
         info.className = "stored-item-info";
-        info.innerHTML = `<strong>${sanitizeDisplayName(rec.path)}</strong><small>Categoria: ${rec.category.toUpperCase()} • ${formatBytes(rec.size)} • Origem: ${sanitizeDisplayName(rec.source)}</small>`;
+        info.innerHTML = `<strong>${sanitizeDisplayName(rec.path)}</strong><small>Categoria: ${String(rec.category || "FILE").toUpperCase()} • ${formatBytes(rec.size)} • Origem: ${sanitizeDisplayName(rec.source || rec.storageOrigin)}</small>`;
 
         const actions = document.createElement("div");
         actions.className = "stored-item-actions";
@@ -2058,7 +2232,10 @@
         removeBtn.textContent = "Remover";
         removeBtn.onclick = async () => {
           await this.db.deleteFile(rec.path);
-          this.logger.log("STORAGE", "INFO", "Arquivo removido do IndexedDB", rec.gameId || "-", rec.path);
+          if (window.AndroidBridge && typeof window.AndroidBridge.deleteOverrideFile === "function") {
+            window.AndroidBridge.deleteOverrideFile(rec.path);
+          }
+          this.logger.log("STORAGE", "INFO", "Arquivo removido do armazenamento local", rec.gameId || "-", rec.path);
           this.showToast(`Removido: ${rec.path}`);
           await this.refreshAllAssets();
         };

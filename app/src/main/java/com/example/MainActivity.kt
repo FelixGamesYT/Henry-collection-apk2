@@ -2,9 +2,11 @@ package com.example
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
@@ -36,7 +38,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -45,14 +46,24 @@ import com.example.ui.theme.MyApplicationTheme
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.util.ArrayDeque
+import java.util.concurrent.Executors
+import org.json.JSONArray
+import org.json.JSONObject
 
 private const val APP_HOST = "appassets.androidplatform.net"
 private const val START_URL = "https://$APP_HOST/index.html"
+private const val MAX_FOLDER_FILE_BYTES = 100L * 1024L * 1024L
+private const val MAX_FOLDER_ENTRIES = 500
+private const val MAX_FOLDER_DEPTH = 6
 
 class MainActivity : ComponentActivity() {
 
   private var pendingExportBytes: ByteArray? = null
+  private var activeWebView: WebView? = null
+  private val ioExecutor = Executors.newSingleThreadExecutor()
 
   private val createDocumentLauncher =
       registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -66,10 +77,35 @@ class MainActivity : ComponentActivity() {
               out.flush()
             }
           } catch (_: Exception) {
-            // Tratado silenciosamente se usuário cancelar ou storage falhar
+            // Tratado caso usuário cancele ou storage falhe
           }
         }
       }
+
+  private val openFolderTreeLauncher =
+      registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+        if (treeUri == null) {
+          dispatchJsCallback(
+              "window.__HSLC_APP__ && window.__HSLC_APP__.onNativeFolderImportCancelled()"
+          )
+          return@registerForActivityResult
+        }
+        val overridesDir = File(filesDir, "www_overrides").apply { mkdirs() }
+        val pendingDir = File(filesDir, "www_pending").apply { mkdirs() }
+        ioExecutor.execute {
+          val summary = importLegalArchiveTree(this, treeUri, overridesDir, pendingDir)
+          val jsonLiteral = JSONObject.quote(summary.toString())
+          dispatchJsCallback(
+              "window.__HSLC_APP__ && window.__HSLC_APP__.onNativeFolderImportResult(JSON.parse($jsonLiteral))"
+          )
+        }
+      }
+
+  private fun dispatchJsCallback(js: String) {
+    runOnUiThread {
+      activeWebView?.evaluateJavascript(js, null)
+    }
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -77,7 +113,9 @@ class MainActivity : ComponentActivity() {
     setContent {
       MyApplicationTheme {
         HenryLauncherScreen(
+            onWebViewReady = { webView -> activeWebView = webView },
             onToggleFullscreen = { enabled -> setImmersiveFullscreen(enabled) },
+            onRequestPickFolder = { openFolderTreeLauncher.launch(null) },
             onRequestSaveDocument = { fileName, mimeType, bytes ->
               pendingExportBytes = bytes
               val intent =
@@ -91,6 +129,11 @@ class MainActivity : ComponentActivity() {
         )
       }
     }
+  }
+
+  override fun onDestroy() {
+    ioExecutor.shutdownNow()
+    super.onDestroy()
   }
 
   private fun setImmersiveFullscreen(enabled: Boolean) {
@@ -110,10 +153,11 @@ class MainActivity : ComponentActivity() {
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun HenryLauncherScreen(
+    onWebViewReady: (WebView) -> Unit,
     onToggleFullscreen: (Boolean) -> Unit,
+    onRequestPickFolder: () -> Unit,
     onRequestSaveDocument: (String, String, ByteArray) -> Unit,
 ) {
-  val context = LocalContext.current
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var isCustomViewFullscreen by remember { mutableStateOf(false) }
   var customView by remember { mutableStateOf<View?>(null) }
@@ -172,6 +216,7 @@ fun HenryLauncherScreen(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
           val overridesDir = File(ctx.filesDir, "www_overrides").apply { mkdirs() }
+          val pendingDir = File(ctx.filesDir, "www_pending").apply { mkdirs() }
           WebView(ctx).apply {
             layoutParams =
                 ViewGroup.LayoutParams(
@@ -198,6 +243,8 @@ fun HenryLauncherScreen(
             addJavascriptInterface(
                 HenryAndroidBridge(
                     overridesDir = overridesDir,
+                    pendingDir = pendingDir,
+                    onPickFolder = onRequestPickFolder,
                     onFullscreenChanged = { enabled ->
                       isCustomViewFullscreen = enabled
                       onToggleFullscreen(enabled)
@@ -217,6 +264,19 @@ fun HenryLauncherScreen(
                     if (uri.host != APP_HOST) return null
                     val rawPath = (uri.path ?: "/").removePrefix("/").ifEmpty { "index.html" }
                     val cleanPath = sanitizeRelativePath(rawPath) ?: return null
+
+                    // 0. Arquivos pendentes de associação manual vindos de pasta SAF
+                    if (cleanPath.startsWith("__pending/")) {
+                      val pendingRel = cleanPath.removePrefix("__pending/")
+                      val pendingFile = resolveSafeChild(pendingDir, pendingRel)
+                      if (pendingFile != null && pendingFile.isFile) {
+                        return WebResourceResponse(
+                            guessMimeType(pendingRel),
+                            "UTF-8",
+                            FileInputStream(pendingFile),
+                        )
+                      }
+                    }
 
                     // 1. Verifica arquivos importados pelo usuário em filesDir/www_overrides
                     val overrideFile = resolveSafeChild(overridesDir, cleanPath)
@@ -298,6 +358,7 @@ fun HenryLauncherScreen(
 
             loadUrl(START_URL)
             webViewRef = this
+            onWebViewReady(this)
           }
         },
     )
@@ -328,9 +389,59 @@ fun HenryLauncherScreen(
 
 private class HenryAndroidBridge(
     private val overridesDir: File,
+    private val pendingDir: File,
+    private val onPickFolder: () -> Unit,
     private val onFullscreenChanged: (Boolean) -> Unit,
     private val onSaveDocument: (String, String, ByteArray) -> Unit,
 ) {
+  @JavascriptInterface
+  fun isNativeFolderPickerSupported(): Boolean = true
+
+  @JavascriptInterface
+  fun pickLegalArchiveFolder() {
+    onPickFolder()
+  }
+
+  @JavascriptInterface
+  fun listOverrideFilesJson(): String {
+    val array = JSONArray()
+    if (!overridesDir.exists()) return array.toString()
+    val rootPath = overridesDir.canonicalFile.path
+    overridesDir
+        .walkTopDown()
+        .filter { it.isFile }
+        .forEach { file ->
+          val canonical = file.canonicalFile.path
+          if (canonical.startsWith(rootPath + File.separator)) {
+            val rel = canonical.removePrefix(rootPath + File.separator).replace('\\', '/')
+            val category =
+                when {
+                  rel.startsWith("assets/games/") -> "swf"
+                  rel.startsWith("assets/images/") -> "image"
+                  rel.startsWith("ruffle/") -> "ruffle"
+                  else -> "other"
+                }
+            array.put(
+                JSONObject().apply {
+                  put("path", rel)
+                  put("name", file.name)
+                  put("category", category)
+                  put("size", file.length())
+                  put("source", "pasta-android")
+                }
+            )
+          }
+        }
+    return array.toString()
+  }
+
+  @JavascriptInterface
+  fun deletePendingFile(safeName: String): Boolean {
+    val clean = sanitizeRelativePath(safeName) ?: return false
+    val target = resolveSafeChild(pendingDir, clean) ?: return false
+    return if (target.exists()) target.delete() else false
+  }
+
   @JavascriptInterface
   fun saveOverrideBase64(relPath: String, base64Data: String): Boolean {
     val safeRel = sanitizeRelativePath(relPath) ?: return false
@@ -357,6 +468,8 @@ private class HenryAndroidBridge(
     return try {
       overridesDir.deleteRecursively()
       overridesDir.mkdirs()
+      pendingDir.deleteRecursively()
+      pendingDir.mkdirs()
       true
     } catch (_: Exception) {
       false
@@ -385,6 +498,278 @@ private class HenryAndroidBridge(
   @JavascriptInterface
   fun setFullscreen(enabled: Boolean) {
     onFullscreenChanged(enabled)
+  }
+}
+
+private data class FolderNode(val docId: String, val relPrefix: String, val depth: Int)
+
+private data class CanonicalTarget(val path: String, val category: String, val gameId: String?)
+
+private val CANONICAL_SWF_MAP =
+    mapOf(
+        "flash_crossingthepit.swf" to
+            CanonicalTarget("assets/games/flash_crossingthepit.swf", "swf", "crossing-the-pit"),
+        "breakingthebank.swf" to
+            CanonicalTarget("assets/games/breakingthebank.swf", "swf", "breaking-the-bank"),
+        "escapingtheprisongame.swf" to
+            CanonicalTarget("assets/games/escapingtheprisongame.swf", "swf", "escaping-the-prison"),
+        "stealingthediamondgame.swf" to
+            CanonicalTarget(
+                "assets/games/stealingthediamondgame.swf",
+                "swf",
+                "stealing-the-diamond",
+            ),
+        "infiltratingtheairshipgame.swf" to
+            CanonicalTarget(
+                "assets/games/infiltratingtheairshipgame.swf",
+                "swf",
+                "infiltrating-the-airship",
+            ),
+        "fleeing_the_complex.swf" to
+            CanonicalTarget("assets/games/fleeing_the_complex.swf", "swf", "fleeing-the-complex"),
+    )
+
+private val CANONICAL_IMAGE_MAP =
+    mapOf(
+        "crossing-the-pit" to "assets/images/crossing-the-pit.jpg",
+        "breaking-the-bank" to "assets/images/breaking-the-bank.jpg",
+        "escaping-the-prison" to "assets/images/escaping-the-prison.jpg",
+        "stealing-the-diamond" to "assets/images/stealing-the-diamond.jpg",
+        "infiltrating-the-airship" to "assets/images/infiltrating-the-airship.jpg",
+        "fleeing-the-complex" to "assets/images/fleeing-the-complex.jpg",
+    )
+
+private fun importLegalArchiveTree(
+    context: Context,
+    treeUri: Uri,
+    overridesDir: File,
+    pendingDir: File,
+): JSONObject {
+  val importedArr = JSONArray()
+  val duplicatesArr = JSONArray()
+  val rejectedArr = JSONArray()
+  val manualArr = JSONArray()
+
+  val resolver = context.contentResolver
+  val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+  val queue = ArrayDeque<FolderNode>()
+  queue.add(FolderNode(rootDocId, "", 0))
+
+  var visitedEntries = 0
+  val projection =
+      arrayOf(
+          DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+          DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+          DocumentsContract.Document.COLUMN_MIME_TYPE,
+          DocumentsContract.Document.COLUMN_SIZE,
+      )
+
+  while (queue.isNotEmpty() && visitedEntries < MAX_FOLDER_ENTRIES) {
+    val node = queue.removeFirst()
+    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, node.docId)
+    try {
+      resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+        val idIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+        val nameIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+        val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+        val sizeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
+
+        while (cursor.moveToNext() && visitedEntries < MAX_FOLDER_ENTRIES) {
+          visitedEntries += 1
+          val childId = cursor.getString(idIdx) ?: continue
+          val rawName = cursor.getString(nameIdx) ?: continue
+          val mimeType = cursor.getString(mimeIdx) ?: ""
+          val reportedSize = if (!cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else -1L
+
+          if (rawName.contains("..") || rawName.contains('/') || rawName.contains('\\')) {
+            rejectedArr.put(
+                JSONObject().apply {
+                  put("name", rawName)
+                  put("reason", "Nome de arquivo inválido bloqueado por segurança")
+                }
+            )
+            continue
+          }
+
+          if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
+            if (node.depth < MAX_FOLDER_DEPTH) {
+              queue.add(FolderNode(childId, "${node.relPrefix}$rawName/", node.depth + 1))
+            }
+            continue
+          }
+
+          val lowerName = rawName.lowercase()
+          val dotIdx = lowerName.lastIndexOf('.')
+          val ext = if (dotIdx >= 0) lowerName.substring(dotIdx) else ""
+          if (ext !in setOf(".swf", ".js", ".wasm", ".jpg", ".jpeg", ".png", ".webp")) {
+            continue
+          }
+
+          if (reportedSize > MAX_FOLDER_FILE_BYTES) {
+            rejectedArr.put(
+                JSONObject().apply {
+                  put("name", rawName)
+                  put("reason", "Arquivo excede o limite de 100 MB")
+                }
+            )
+            continue
+          }
+
+          val relPath = "${node.relPrefix}$rawName"
+          val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+
+          // Determina destino automático ou associação manual
+          val swfTarget = CANONICAL_SWF_MAP[lowerName]
+          val baseName = if (dotIdx >= 0) lowerName.substring(0, dotIdx) else lowerName
+          val imgTargetPath =
+              if (ext in setOf(".jpg", ".jpeg", ".png", ".webp")) CANONICAL_IMAGE_MAP[baseName]
+              else null
+          val isRuffleFile =
+              relPath.lowercase().startsWith("ruffle/") ||
+                  lowerName == "ruffle.js" ||
+                  ((ext == ".wasm" || ext == ".js") && lowerName.contains("ruffle"))
+
+          val targetPath =
+              when {
+                swfTarget != null -> swfTarget.path
+                imgTargetPath != null -> imgTargetPath
+                isRuffleFile -> {
+                  val lowerRel = relPath.lowercase()
+                  if (lowerRel.startsWith("ruffle/")) relPath else "ruffle/$rawName"
+                }
+                else -> null
+              }
+
+          if (targetPath != null) {
+            val safeTarget = sanitizeRelativePath(targetPath)
+            val destFile = safeTarget?.let { resolveSafeChild(overridesDir, it) }
+            if (destFile == null) {
+              rejectedArr.put(
+                  JSONObject().apply {
+                    put("name", rawName)
+                    put("reason", "Caminho de destino bloqueado")
+                  }
+              )
+              continue
+            }
+
+            val existed = destFile.exists()
+            val copyResult = copyDocumentWithValidation(resolver, docUri, destFile, ext == ".swf")
+            if (!copyResult.ok) {
+              rejectedArr.put(
+                  JSONObject().apply {
+                    put("name", rawName)
+                    put("reason", copyResult.reason)
+                  }
+              )
+              continue
+            }
+            if (existed) duplicatesArr.put(safeTarget)
+            importedArr.put(safeTarget)
+          } else if (ext == ".swf" || ext in setOf(".jpg", ".jpeg", ".png", ".webp")) {
+            val safePendingName =
+                "${System.currentTimeMillis()}_${visitedEntries}_${rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_")}"
+            val pendingFile = resolveSafeChild(pendingDir, safePendingName)
+            if (pendingFile != null) {
+              val copyResult =
+                  copyDocumentWithValidation(resolver, docUri, pendingFile, ext == ".swf")
+              if (!copyResult.ok) {
+                rejectedArr.put(
+                    JSONObject().apply {
+                      put("name", rawName)
+                      put("reason", copyResult.reason)
+                    }
+                )
+              } else {
+                manualArr.put(
+                    JSONObject().apply {
+                      put("pendingName", safePendingName)
+                      put("name", rawName)
+                      put("ext", ext)
+                      put("size", pendingFile.length())
+                    }
+                )
+              }
+            }
+          }
+        }
+      }
+    } catch (e: Exception) {
+      rejectedArr.put(
+          JSONObject().apply {
+            put("name", node.relPrefix.ifEmpty { "pasta" })
+            put("reason", e.message ?: "Erro ao ler diretório selecionado")
+          }
+      )
+    }
+  }
+
+  return JSONObject().apply {
+    put("imported", importedArr)
+    put("duplicates", duplicatesArr)
+    put("rejected", rejectedArr)
+    put("manualItems", manualArr)
+  }
+}
+
+private data class CopyValidationResult(val ok: Boolean, val reason: String = "")
+
+private fun copyDocumentWithValidation(
+    resolver: android.content.ContentResolver,
+    sourceUri: Uri,
+    destFile: File,
+    validateSwfHeader: Boolean,
+): CopyValidationResult {
+  destFile.parentFile?.mkdirs()
+  val tempFile = File(destFile.parentFile, "${destFile.name}.tmp")
+  try {
+    var totalRead = 0L
+    val header = ByteArray(4)
+    var headerRead = 0
+    val buffer = ByteArray(16384)
+
+    resolver.openInputStream(sourceUri)?.use { input ->
+      FileOutputStream(tempFile).use { output ->
+        while (true) {
+          val n = input.read(buffer)
+          if (n <= 0) break
+          if (headerRead < 4) {
+            val take = minOf(4 - headerRead, n)
+            System.arraycopy(buffer, 0, header, headerRead, take)
+            headerRead += take
+          }
+          totalRead += n
+          if (totalRead > MAX_FOLDER_FILE_BYTES) {
+            tempFile.delete()
+            return CopyValidationResult(false, "Arquivo excede o limite de 100 MB")
+          }
+          output.write(buffer, 0, n)
+        }
+        output.flush()
+      }
+    } ?: return CopyValidationResult(false, "Não foi possível abrir o arquivo selecionado")
+
+    if (validateSwfHeader) {
+      if (headerRead < 3) {
+        tempFile.delete()
+        return CopyValidationResult(false, "Arquivo SWF vazio ou truncado")
+      }
+      val sig = String(header, 0, 3, StandardCharsets.US_ASCII)
+      if (sig != "FWS" && sig != "CWS" && sig != "ZWS") {
+        tempFile.delete()
+        return CopyValidationResult(false, "Assinatura SWF inválida (esperado FWS, CWS ou ZWS)")
+      }
+    }
+
+    if (destFile.exists()) destFile.delete()
+    if (!tempFile.renameTo(destFile)) {
+      tempFile.copyTo(destFile, overwrite = true)
+      tempFile.delete()
+    }
+    return CopyValidationResult(true)
+  } catch (e: Exception) {
+    tempFile.delete()
+    return CopyValidationResult(false, e.message ?: "Erro ao copiar arquivo")
   }
 }
 

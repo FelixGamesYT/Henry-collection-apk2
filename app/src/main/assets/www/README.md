@@ -82,13 +82,13 @@ Por questões de licença e transparência, nenhuma cópia falsa ou incompleta d
 
 ---
 
-## 6. Como Importar Jogos, ZIP, Pastas e Imagens
+## 6. Como Importar Jogos, Pasta Local, ZIP e Imagens
 
-Na aba **Arquivos & ZIP** (ou clicando em um card com SWF ausente):
+Na tela inicial, na aba **Arquivos & ZIP** ou ao tocar em um card com SWF ausente:
 
+- **Selecionar Pasta com Jogos (Arquivo Legal)**: Escolha diretamente uma pasta do seu aparelho onde os seus arquivos `.swf` arquivados legalmente estejam salvos (assim como subpastas de imagens ou `ruffle/`). No app Android, usa o seletor nativo *Storage Access Framework* (`OpenDocumentTree`) sem solicitar permissões amplas de armazenamento; em navegadores Web compatíveis, utiliza `showDirectoryPicker` ou `webkitdirectory`.
 - **Importar Pacote .ZIP**: Selecione um `.zip` contendo os `.swf`, imagens ou pasta `ruffle/`. Tudo é extraído localmente no navegador com verificação de assinatura `PK`, bloqueio de `..` (*path traversal*), limite por arquivo (`100 MB`) e verificação de cabeçalho SWF (`FWS`, `CWS`, `ZWS`).
 - **Selecionar Arquivos Individuais/Múltiplos**: Escolha um ou vários `.swf`, `.jpg/.png/.webp`, `.js` ou `.wasm`.
-- **Selecionar Pasta**: Disponível nos navegadores com suporte a `webkitdirectory`.
 - **Associação Automática e Manual**: Os seis nomes padrão são reconhecidos automaticamente. Arquivos com outros nomes aparecem na lista de **Associação Manual** para você vincular ao jogo desejado.
 - **Substituir Capa**: Em qualquer card, toque no botão **Capa** para trocar a imagem localmente.
 

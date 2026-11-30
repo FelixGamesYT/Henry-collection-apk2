@@ -59,13 +59,16 @@
         <div class="hero-info">
           <h2>Coleção Clássica Henry Stickmin</h2>
           <p>
-            Toque em <strong>Play</strong> para iniciar o jogo no player Ruffle mobile. Se algum arquivo
-            <code>.swf</code> ou o motor <code>ruffle/</code> ainda não estiver presente, importe um pacote
-            <code>.zip</code> ou arquivos individuais diretamente no aparelho.
+            Toque em <strong>Play</strong> para iniciar o jogo no player Ruffle mobile. Por direitos autorais, os
+            arquivos <code>.swf</code> não vêm inclusos: selecione uma <strong>pasta local</strong> com seus jogos
+            arquivados legalmente ou importe um pacote <code>.zip</code>.
           </p>
         </div>
         <div class="hero-quick-actions">
-          <button type="button" class="btn btn-primary" id="btn-hero-import-zip">
+          <button type="button" class="btn btn-primary" id="btn-hero-import-folder">
+            Selecionar Pasta de Jogos
+          </button>
+          <button type="button" class="btn btn-secondary" id="btn-hero-import-zip">
             Importar ZIP
           </button>
           <button type="button" class="btn btn-secondary" id="btn-hero-export-logs">
@@ -184,12 +187,12 @@
             <input type="file" id="input-import-files" multiple accept=".swf,.jpg,.jpeg,.png,.webp,.js,.wasm" class="sr-only" />
           </label>
 
-          <label class="import-tile" id="tile-import-folder" for="input-import-folder">
-            <span class="tile-badge">PASTA</span>
-            <strong>Selecionar Pasta</strong>
-            <small id="folder-support-note">Importa pasta inteira (quando suportado pelo navegador)</small>
-            <input type="file" id="input-import-folder" webkitdirectory directory multiple class="sr-only" />
-          </label>
+          <button type="button" class="import-tile import-tile-btn" id="tile-import-folder">
+            <span class="tile-badge">PASTA LEGAL</span>
+            <strong>Selecionar Pasta com Jogos</strong>
+            <small id="folder-support-note">Escolha a pasta onde seus arquivos .swf arquivados legalmente estão salvos</small>
+          </button>
+          <input type="file" id="input-import-folder" webkitdirectory directory multiple class="sr-only" />
         </div>
 
         <!-- Barra de progresso da importação -->
@@ -224,8 +227,8 @@
       <div class="panel-card">
         <div class="panel-header">
           <div>
-            <h2>Arquivos Armazenados no Aparelho (IndexedDB)</h2>
-            <p>Gerencie, substitua ou remova arquivos salvos localmente no navegador.</p>
+            <h2>Arquivos Armazenados no Aparelho (Local / IndexedDB)</h2>
+            <p>Gerencie, substitua ou remova arquivos salvos localmente no navegador ou no armazenamento do app.</p>
           </div>
           <div class="panel-header-actions">
             <button type="button" class="btn btn-outline btn-compact" id="btn-refresh-storage">
@@ -317,16 +320,19 @@
           <p id="modal-desc"></p>
           <p class="modal-path-box">Caminho esperado: <code id="modal-expected-path"></code></p>
           <p class="modal-note">
-            O launcher não inclui SWFs protegidos por direitos autorais. Selecione o seu arquivo <code>.swf</code> local ou importe um pacote <code>.zip</code>.
+            Por direitos autorais, o launcher não inclui SWFs originais. Selecione a pasta onde você arquivou legalmente seus jogos, importe um <code>.swf</code> individual ou um pacote <code>.zip</code>.
           </p>
         </div>
         <div class="modal-actions">
           <label class="btn btn-primary" for="input-modal-swf">
-            Selecionar .SWF para este jogo
+            Selecionar .SWF
             <input type="file" id="input-modal-swf" accept=".swf" class="sr-only" />
           </label>
-          <button type="button" class="btn btn-secondary" id="btn-modal-go-files">
-            Abrir Gerenciador / ZIP
+          <button type="button" class="btn btn-secondary" id="btn-modal-pick-folder">
+            Selecionar Pasta
+          </button>
+          <button type="button" class="btn btn-outline" id="btn-modal-go-files">
+            Arquivos / ZIP
           </button>
         </div>
       </div>
