@@ -1,0 +1,8 @@
+node_modules/
+android/
+dist/
+*.log
+*.me
+*.zip
+.DS_Store
+Thumbs.db

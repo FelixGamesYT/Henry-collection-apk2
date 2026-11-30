@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Henry Legacy</string>
+    <string name="launcher_subtitle">Mobile Web &amp; Ruffle Edition</string>
+    <string name="cd_game_player_webview">Henry Stickmin Legacy Collection Player</string>
+</resources>

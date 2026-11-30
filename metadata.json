@@ -1,0 +1,6 @@
+{
+  "name": "Henry Legacy",
+  "description": "Henry Stickmin Legacy Collection — Mobile Web Edition & Android Launcher com Ruffle Web, importação de ZIP/pastas via IndexedDB, controles touch, proporções de tela e logs .me.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
